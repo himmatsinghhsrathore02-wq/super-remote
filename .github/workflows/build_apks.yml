@@ -1,0 +1,130 @@
+name: Build Super Central & Super Control APKs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+
+      - name: Generate Android Scaffold & Configure Firebase
+        run: |
+          mkdir -p _backup
+          cp -r lib pubspec.yaml android _backup/ 2>/dev/null || true
+          flutter create --platforms=android --org=com.superremote --project-name=super_remote .
+          rm -rf lib
+          mkdir -p lib/screens lib/services android/app
+
+          if [ -d "_backup/lib" ]; then
+            cp -r _backup/lib/* lib/ 2>/dev/null || true
+          fi
+          [ -f "main.dart" ] && cp main.dart lib/main.dart
+          [ -f "login_screen.dart" ] && cp login_screen.dart lib/screens/login_screen.dart
+          [ -f "auth_service.dart" ] && cp auth_service.dart lib/services/auth_service.dart
+          [ -f "backup_service.dart" ] && cp backup_service.dart lib/services/backup_service.dart
+
+          [ -f "_backup/pubspec.yaml" ] && cp _backup/pubspec.yaml pubspec.yaml
+          [ -f "google-services.json" ] && cp google-services.json android/app/google-services.json
+          [ -f "_backup/android/app/google-services.json" ] && cp _backup/android/app/google-services.json android/app/google-services.json
+
+          python3 -c '
+          import os, re
+
+          if os.path.exists("android/settings.gradle"):
+              with open("android/settings.gradle", "r") as f:
+                  s = f.read()
+              if "com.google.gms.google-services" not in s:
+                  s = s.replace("plugins {", "plugins {\n    id \"com.google.gms.google-services\" version \"4.4.2\" apply false")
+                  with open("android/settings.gradle", "w") as f:
+                      f.write(s)
+          elif os.path.exists("android/settings.gradle.kts"):
+              with open("android/settings.gradle.kts", "r") as f:
+                  s = f.read()
+              if "com.google.gms.google-services" not in s:
+                  s = s.replace("plugins {", "plugins {\n    id(\"com.google.gms.google-services\") version \"4.4.2\" apply false")
+                  with open("android/settings.gradle.kts", "w") as f:
+                      f.write(s)
+
+          if os.path.exists("android/app/build.gradle"):
+              with open("android/app/build.gradle", "r") as f:
+                  b = f.read()
+              if "com.google.gms.google-services" not in b:
+                  b = b.replace("plugins {", "plugins {\n    id \"com.google.gms.google-services\"")
+              b = re.sub(r"minSdk\s*=\s*\w+", "minSdk = 23", b)
+              b = re.sub(r"minSdkVersion\s+\w+", "minSdkVersion 23", b)
+              with open("android/app/build.gradle", "w") as f:
+                  f.write(b)
+          elif os.path.exists("android/app/build.gradle.kts"):
+              with open("android/app/build.gradle.kts", "r") as f:
+                  b = f.read()
+              if "com.google.gms.google-services" not in b:
+                  b = b.replace("plugins {", "plugins {\n    id(\"com.google.gms.google-services\")")
+              b = re.sub(r"minSdk\s*=\s*\w+", "minSdk = 23", b)
+              b = re.sub(r"minSdkVersion\s+\w+", "minSdkVersion 23", b)
+              with open("android/app/build.gradle.kts", "w") as f:
+                  f.write(b)
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r") as f:
+              m = f.read()
+          if "READ_CONTACTS" not in m:
+              m = m.replace("<application", "<uses-permission android:name=\"android.permission.READ_CONTACTS\"/>\n    <application")
+              with open(manifest_path, "w") as f:
+                  f.write(m)
+          '
+
+      - name: Install Flutter packages
+        run: flutter pub get
+
+      - name: Build Super Central APK (com.superremote.central)
+        run: |
+          sed -i 's/const bool kIsCentralApp = false;/const bool kIsCentralApp = true;/' lib/main.dart
+          python3 -c '
+          import os, re
+          for p in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              if os.path.exists(p):
+                  txt = open(p).read()
+                  txt = re.sub(r"applicationId\s*=?\s*[\"\x27][^\"]x27]+[\"\x27]", "applicationId = \"com.superremote.central\"", txt)
+                  open(p, "w").write(txt)
+          '
+          flutter build apk --release
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/super-central.apk
+
+      - name: Build Super Control APK (com.superremote.control)
+        run: |
+          sed -i 's/const bool kIsCentralApp = true;/const bool kIsCentralApp = false;/' lib/main.dart
+          python3 -c '
+          import os, re
+          for p in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              if os.path.exists(p):
+                  txt = open(p).read()
+                  txt = re.sub(r"applicationId\s*=?\s*[\"\x27][^\"]x27]+[\"\x27]", "applicationId = \"com.superremote.control\"", txt)
+                  open(p, "w").write(txt)
+          '
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk dist/super-control.apk
+
+      - name: Upload Both APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: super-remote-apks
+          path: dist/*.apk
