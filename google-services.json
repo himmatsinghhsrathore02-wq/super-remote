@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "239750720181",
+    "project_id": "super-remote-311ee",
+    "storage_bucket": "super-remote-311ee.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:239750720181:android:f1846c0c65a1ae9ff86cfc",
+        "android_client_info": {
+          "package_name": "com.superremote.central"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCTq7KWJSDuhqC5pJFt8VLw6aG0_-PImrQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:239750720181:android:dc091c2d4f5a5771f86cfc",
+        "android_client_info": {
+          "package_name": "com.superremote.control"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCTq7KWJSDuhqC5pJFt8VLw6aG0_-PImrQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
