@@ -16,30 +16,43 @@ jobs:
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: "temurin"
           java-version: "17"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.24.0"
-          channel: stable
+          channel: "stable"
           cache: true
 
-      - name: Prepare Flutter project
+      - name: Prepare Flutter project and Firebase config
         shell: bash
         run: |
           set -euo pipefail
+
+          # Preserve existing google-services.json if present in repo
           if [ -f "google-services.json" ]; then
-            cp google-services.json /tmp/google-services.json
+            cp google-services.json /tmp/gs.json
           elif [ -f "android/app/google-services.json" ]; then
-            cp android/app/google-services.json /tmp/google-services.json
+            cp android/app/google-services.json /tmp/gs.json
           fi
+
+          # Preserve custom Dart/pubspec files if present at repo root
+          mkdir -p /tmp/src_backup
+          for f in pubspec.yaml main.dart login_screen.dart auth_service.dart backup_service.dart; do
+            [ -f "$f" ] && cp "$f" "/tmp/src_backup/$f" || true
+          done
 
           rm -rf android ios linux macos windows web lib test
           flutter create --platforms=android --org=com.superremote --project-name=super_remote .
 
-          cat > pubspec.yaml <<'EOF'
+          mkdir -p lib/screens lib/services android/app
+
+          if [ -f "/tmp/src_backup/pubspec.yaml" ]; then
+            cp /tmp/src_backup/pubspec.yaml pubspec.yaml
+          else
+            cat > pubspec.yaml <<'EOF'
           name: super_remote
           description: Super Central and Super Control Firebase contacts backup MVP.
           publish_to: 'none'
@@ -64,10 +77,12 @@ jobs:
           flutter:
             uses-material-design: true
           EOF
+          fi
 
-          mkdir -p lib/screens lib/services android/app
-
-          cat > lib/services/auth_service.dart <<'EOF'
+          if [ -f "/tmp/src_backup/auth_service.dart" ]; then
+            cp /tmp/src_backup/auth_service.dart lib/services/auth_service.dart
+          else
+            cat > lib/services/auth_service.dart <<'EOF'
           import 'package:firebase_auth/firebase_auth.dart';
 
           class AuthService {
@@ -95,8 +110,12 @@ jobs:
             Future<void> signOut() => _auth.signOut();
           }
           EOF
+          fi
 
-          cat > lib/services/backup_service.dart <<'EOF'
+          if [ -f "/tmp/src_backup/backup_service.dart" ]; then
+            cp /tmp/src_backup/backup_service.dart lib/services/backup_service.dart
+          else
+            cat > lib/services/backup_service.dart <<'EOF'
           import 'package:cloud_firestore/cloud_firestore.dart';
           import 'package:firebase_auth/firebase_auth.dart';
           import 'package:flutter_contacts/flutter_contacts.dart';
@@ -113,7 +132,7 @@ jobs:
               return user.uid;
             }
 
-            CollectionReference> get _contactsCollection {
+            CollectionReference<Map<String, dynamic>> get _contactsCollection {
               return _db.collection('users').doc(_uid).collection('contacts');
             }
 
@@ -136,10 +155,15 @@ jobs:
 
                 if (name.isEmpty && phone.isEmpty) continue;
 
-                await _contactsCollection.doc(contact.id).set({
-                  'id': contact.id,
+                final docId = contact.id.isNotEmpty
+                    ? contact.id
+                    : _contactsCollection.doc().id;
+
+                await _contactsCollection.doc(docId).set({
+                  'id': docId,
                   'name': name.isEmpty ? 'No Name' : name,
                   'phone': phone,
+                  'ownerUid': _uid,
                   'updatedAt': FieldValue.serverTimestamp(),
                 }, SetOptions(merge: true));
 
@@ -149,15 +173,19 @@ jobs:
               return savedCount;
             }
 
-            Stream<QuerySnapshot>> watchCloudContacts() {
+            Stream<QuerySnapshot<Map<String, dynamic>>> watchCloudContacts() {
               return _contactsCollection
                   .orderBy('name', descending: false)
                   .snapshots();
             }
           }
           EOF
+          fi
 
-          cat > lib/screens/login_screen.dart <<'EOF'
+          if [ -f "/tmp/src_backup/login_screen.dart" ]; then
+            cp /tmp/src_backup/login_screen.dart lib/screens/login_screen.dart
+          else
+            cat > lib/screens/login_screen.dart <<'EOF'
           import 'package:flutter/material.dart';
           import '../services/auth_service.dart';
 
@@ -282,8 +310,12 @@ jobs:
             }
           }
           EOF
+          fi
 
-          cat > lib/main.dart <<'EOF'
+          if [ -f "/tmp/src_backup/main.dart" ]; then
+            cp /tmp/src_backup/main.dart lib/main.dart
+          else
+            cat > lib/main.dart <<'EOF'
           import 'package:cloud_firestore/cloud_firestore.dart';
           import 'package:firebase_core/firebase_core.dart';
           import 'package:flutter/material.dart';
@@ -419,7 +451,7 @@ jobs:
                           ),
                         ),
                       )
-                    : StreamBuilder<QuerySnapshot>>(
+                    : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                         stream: _backupService.watchCloudContacts(),
                         builder: (context, snapshot) {
                           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -454,9 +486,10 @@ jobs:
             }
           }
           EOF
+          fi
 
-          if [ -f /tmp/google-services.json ]; then
-            cp /tmp/google-services.json android/app/google-services.json
+          if [ -f "/tmp/gs.json" ]; then
+            cp /tmp/gs.json android/app/google-services.json
           else
             cat > android/app/google-services.json <<'EOF'
           {
@@ -510,121 +543,146 @@ jobs:
           EOF
           fi
 
+          # Configure Gradle (Groovy & Kotlin DSL), Google Services plugin, minSdk=23, and Manifest permissions
           python3 - <<'PYEOF'
           import os
           import re
 
-          settings_files = [
-              'android/settings.gradle',
-              'android/settings.gradle.kts',
-          ]
-          for path in settings_files:
+          for path in ["android/settings.gradle", "android/settings.gradle.kts"]:
               if os.path.exists(path):
-                  text = open(path, encoding='utf-8').read()
-                  if 'com.google.gms.google-services' not in text:
-                      if path.endswith('.kts'):
-                          line = '    id("com.google.gms.google-services") version "4.4.2" apply false\n'
+                  with open(path, "r", encoding="utf-8") as f:
+                      text = f.read()
+                  if "com.google.gms.google-services" not in text:
+                      plugin_line = (
+                          '    id("com.google.gms.google-services") version "4.4.2" apply false\n'
+                          if path.endswith(".kts")
+                          else '    id "com.google.gms.google-services" version "4.4.2" apply false\n'
+                      )
+                      if "plugins {" in text:
+                          text = text.replace("plugins {", "plugins {\n" + plugin_line, 1)
                       else:
-                          line = '    id "com.google.gms.google-services" version "4.4.2" apply false\n'
-                      text = text.replace('plugins {', 'plugins {\n' + line, 1)
-                  open(path, 'w', encoding='utf-8').write(text)
+                          text = "plugins {\n" + plugin_line + "}\n" + text
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(text)
 
-          app_files = [
-              'android/app/build.gradle',
-              'android/app/build.gradle.kts',
-          ]
-          for path in app_files:
+          for path in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
               if os.path.exists(path):
-                  text = open(path, encoding='utf-8').read()
-                  if 'com.google.gms.google-services' not in text:
-                      if path.endswith('.kts'):
-                          line = '    id("com.google.gms.google-services")\n'
+                  with open(path, "r", encoding="utf-8") as f:
+                      text = f.read()
+                  if "com.google.gms.google-services" not in text:
+                      plugin_line = (
+                          '    id("com.google.gms.google-services")\n'
+                          if path.endswith(".kts")
+                          else '    id "com.google.gms.google-services"\n'
+                      )
+                      if "plugins {" in text:
+                          text = text.replace("plugins {", "plugins {\n" + plugin_line, 1)
                       else:
-                          line = '    id "com.google.gms.google-services"\n'
-                      text = text.replace('plugins {', 'plugins {\n' + line, 1)
+                          text = plugin_line + text
 
                   text = re.sub(
-                      r'(?m)^(\s*)minSdk(?:Version)?\s*=?\s*[A-Za-z0-9_.]+',
-                      r'\g<1>minSdk = 23',
+                      r'(?m)^(\s*minSdk\s*=\s*)[^\r\n]+$',
+                      r'\g<1>23',
                       text,
                   )
-                  open(path, 'w', encoding='utf-8').write(text)
+                  text = re.sub(
+                      r'(?m)^(\s*minSdkVersion\s+)[^\r\n]+$',
+                      r'\g<1>23',
+                      text,
+                  )
 
-          manifest = 'android/app/src/main/AndroidManifest.xml'
-          if os.path.exists(manifest):
-              text = open(manifest, encoding='utf-8').read()
-              permission = 'android.permission.READ_CONTACTS'
-              if permission not in text:
-              text = text.replace(
-                      '<application',
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(text)
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  manifest = f.read()
+
+              if "android.permission.INTERNET" not in manifest:
+                  manifest = manifest.replace(
+                      "<application",
+                      '<uses-permission android:name="android.permission.INTERNET"/>\n    <application',
+                      1,
+                  )
+              if "android.permission.READ_CONTACTS" not in manifest:
+                  manifest = manifest.replace(
+                      "<application",
                       '<uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <application',
                       1,
                   )
-              open(manifest, 'w', encoding='utf-8').write(text)
+
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(manifest)
           PYEOF
 
-      - name: Install Flutter packages
+      - name: Install Flutter dependencies
         run: flutter pub get
 
-      - name: Build Super Central APK
+      - name: Build Super Central APK (com.superremote.central)
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p dist
+
           python3 - <<'PYEOF'
           import os
           import re
 
-          path = 'android/app/build.gradle'
-          if not os.path.exists(path):
-              path = 'android/app/build.gradle.kts'
-          text = open(path, encoding='utf-8').read()
-          text, count = re.subn(
+          path = "android/app/build.gradle" if os.path.exists("android/app/build.gradle") else "android/app/build.gradle.kts"
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
+
+          new_text, count = re.subn(
               r'(?m)^(\s*applicationId\s*=?\s*)["\'][^"\']+["\']',
               r'\g<1>"com.superremote.central"',
               text,
               count=1,
           )
           if count != 1:
-              raise SystemExit('Could not set Super Central applicationId')
-          open(path, 'w', encoding='utf-8').write(text)
+              raise SystemExit("Failed to update applicationId to com.superremote.central")
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(new_text)
           PYEOF
 
           flutter build apk --release --dart-define=IS_CENTRAL_APP=true
-          mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk dist/super-central.apk
 
-      - name: Build Super Control APK
+      - name: Build Super Control APK (com.superremote.control)
         shell: bash
         run: |
           set -euo pipefail
+
           python3 - <<'PYEOF'
           import os
           import re
 
-          path = 'android/app/build.gradle'
-          if not os.path.exists(path):
-              path = 'android/app/build.gradle.kts'
-          text = open(path, encoding='utf-8').read()
-          text, count = re.subn(
+          path = "android/app/build.gradle" if os.path.exists("android/app/build.gradle") else "android/app/build.gradle.kts"
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
+
+          new_text, count = re.subn(
               r'(?m)^(\s*applicationId\s*=?\s*)["\'][^"\']+["\']',
               r'\g<1>"com.superremote.control"',
               text,
               count=1,
           )
           if count != 1:
-              raise SystemExit('Could not set Super Control applicationId')
-          open(path, 'w', encoding='utf-8').write(text)
+              raise SystemExit("Failed to update applicationId to com.superremote.control")
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(new_text)
           PYEOF
 
-          flutter clean
-          flutter pub get
           flutter build apk --release --dart-define=IS_CENTRAL_APP=false
           cp build/app/outputs/flutter-apk/app-release.apk dist/super-control.apk
 
-      - name: Upload Both APKs
+      - name: Upload Super Central and Super Control APKs
         uses: actions/upload-artifact@v4
         with:
-          name: super-remote-apks
-          path: dist/*.apk
+          name: super-remote-release-apks
+          path: |
+            dist/super-central.apk
+            dist/super-control.apk
           if-no-files-found: error
-  
