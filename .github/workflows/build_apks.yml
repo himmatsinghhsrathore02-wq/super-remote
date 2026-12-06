@@ -3,7 +3,7 @@ name: Build Super Central & Super Control APKs
 on:
   workflow_dispatch:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
 
 jobs:
   build:
@@ -16,26 +16,32 @@ jobs:
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: temurin
+          java-version: "17"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
-          channel: 'stable'
+          flutter-version: "3.24.0"
+          channel: stable
+          cache: true
 
-      - name: Prepare Flutter Project
+      - name: Prepare Flutter project
+        shell: bash
         run: |
-          [ -f "google-services.json" ] && cp google-services.json _gs.json || true
-          [ -f "android/app/google-services.json" ] && cp android/app/google-services.json _gs.json || true
+          set -euo pipefail
+          if [ -f "google-services.json" ]; then
+            cp google-services.json /tmp/google-services.json
+          elif [ -f "android/app/google-services.json" ]; then
+            cp android/app/google-services.json /tmp/google-services.json
+          fi
 
           rm -rf android ios linux macos windows web lib test
           flutter create --platforms=android --org=com.superremote --project-name=super_remote .
 
-          cat << 'EOF' > pubspec.yaml
+          cat > pubspec.yaml <<'EOF'
           name: super_remote
-          description: Dual-app Firebase backup and remote control MVP.
+          description: Super Central and Super Control Firebase contacts backup MVP.
           publish_to: 'none'
           version: 1.0.0+1
 
@@ -61,7 +67,7 @@ jobs:
 
           mkdir -p lib/screens lib/services android/app
 
-          cat << 'EOF' > lib/services/auth_service.dart
+          cat > lib/services/auth_service.dart <<'EOF'
           import 'package:firebase_auth/firebase_auth.dart';
 
           class AuthService {
@@ -71,28 +77,26 @@ jobs:
             User? get currentUser => _auth.currentUser;
 
             Future<User?> signUpWithEmail(String email, String password) async {
-              final UserCredential credential = await _auth.createUserWithEmailAndPassword(
+              final credential = await _auth.createUserWithEmailAndPassword(
                 email: email.trim(),
-                password: password.trim(),
+                password: password,
               );
               return credential.user;
             }
 
             Future<User?> signInWithEmail(String email, String password) async {
-              final UserCredential credential = await _auth.signInWithEmailAndPassword(
+              final credential = await _auth.signInWithEmailAndPassword(
                 email: email.trim(),
-                password: password.trim(),
+                password: password,
               );
               return credential.user;
             }
 
-            Future<void> signOut() async {
-              await _auth.signOut();
-            }
+            Future<void> signOut() => _auth.signOut();
           }
           EOF
 
-          cat << 'EOF' > lib/services/backup_service.dart
+          cat > lib/services/backup_service.dart <<'EOF'
           import 'package:cloud_firestore/cloud_firestore.dart';
           import 'package:firebase_auth/firebase_auth.dart';
           import 'package:flutter_contacts/flutter_contacts.dart';
@@ -114,21 +118,21 @@ jobs:
             }
 
             Future<int> backupContactsToCloud() async {
-              final bool permissionGranted = await FlutterContacts.requestPermission();
+              final permissionGranted = await FlutterContacts.requestPermission();
               if (!permissionGranted) {
                 throw Exception('Contacts permission denied');
               }
 
-              final List<Contact> contacts = await FlutterContacts.getContacts(
+              final contacts = await FlutterContacts.getContacts(
                 withProperties: true,
               );
 
-              int savedCount = 0;
-
+              var savedCount = 0;
               for (final contact in contacts) {
-                final String phone =
-                    contact.phones.isNotEmpty ? contact.phones.first.number : '';
-                final String name = contact.displayName.trim();
+                final phone = contact.phones.isNotEmpty
+                    ? contact.phones.first.number
+                    : '';
+                final name = contact.displayName.trim();
 
                 if (name.isEmpty && phone.isEmpty) continue;
 
@@ -153,7 +157,7 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > lib/screens/login_screen.dart
+          cat > lib/screens/login_screen.dart <<'EOF'
           import 'package:flutter/material.dart';
           import '../services/auth_service.dart';
 
@@ -192,15 +196,13 @@ jobs:
                     _passwordController.text,
                   );
                 }
-              } catch (e) {
-                setState(() {
-                  errorMessage = e.toString();
-                });
+              } catch (error) {
+                if (mounted) {
+                  setState(() => errorMessage = error.toString());
+                }
               } finally {
                 if (mounted) {
-                  setState(() {
-                    isLoading = false;
-                  });
+                  setState(() => isLoading = false);
                 }
               }
             }
@@ -259,12 +261,14 @@ jobs:
                         ),
                       ),
                       TextButton(
-                        onPressed: () {
-                          setState(() {
-                            isLoginMode = !isLoginMode;
-                            errorMessage = null;
-                          });
-                        },
+                        onPressed: isLoading
+                            ? null
+                            : () {
+                                setState(() {
+                                  isLoginMode = !isLoginMode;
+                                  errorMessage = null;
+                                });
+                              },
                         child: Text(
                           isLoginMode
                               ? 'New user? Create an account'
@@ -279,14 +283,18 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > lib/main.dart
+          cat > lib/main.dart <<'EOF'
+          import 'package:cloud_firestore/cloud_firestore.dart';
           import 'package:firebase_core/firebase_core.dart';
           import 'package:flutter/material.dart';
           import 'screens/login_screen.dart';
           import 'services/auth_service.dart';
           import 'services/backup_service.dart';
 
-          const bool kIsCentralApp = true;
+          const bool kIsCentralApp = bool.fromEnvironment(
+            'IS_CENTRAL_APP',
+            defaultValue: true,
+          );
 
           Future<void> main() async {
             WidgetsFlutterBinding.ensureInitialized();
@@ -299,11 +307,14 @@ jobs:
 
             @override
             Widget build(BuildContext context) {
-              final String title = kIsCentralApp ? 'Super Central' : 'Super Control';
+              final title = kIsCentralApp ? 'Super Central' : 'Super Control';
               return MaterialApp(
                 title: title,
                 debugShowCheckedModeBanner: false,
-                theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
+                theme: ThemeData(
+                  colorSchemeSeed: Colors.indigo,
+                  useMaterial3: true,
+                ),
                 home: AuthGate(appTitle: title),
               );
             }
@@ -315,7 +326,7 @@ jobs:
 
             @override
             Widget build(BuildContext context) {
-              final AuthService authService = AuthService();
+              final authService = AuthService();
               return StreamBuilder(
                 stream: authService.authStateChanges,
                 builder: (context, snapshot) {
@@ -325,7 +336,10 @@ jobs:
                     );
                   }
                   if (snapshot.hasData) {
-                    return HomeScreen(appTitle: appTitle, authService: authService);
+                    return HomeScreen(
+                      appTitle: appTitle,
+                      authService: authService,
+                    );
                   }
                   return LoginScreen(appTitle: appTitle);
                 },
@@ -359,18 +373,18 @@ jobs:
               });
 
               try {
-                final int count = await _backupService.backupContactsToCloud();
-                setState(() {
-                  statusText = 'Backed up $count contacts';
-                });
-              } catch (e) {
-                setState(() {
-                  statusText = 'Error: $e';
-                });
+                final count = await _backupService.backupContactsToCloud();
+                if (mounted) {
+                  setState(() => statusText = 'Backed up $count contacts');
+                }
+              } catch (error) {
+                if (mounted) {
+                  setState(() => statusText = 'Error: $error');
+                }
               } finally {
-                setState(() {
-                  isSyncing = false;
-                });
+                if (mounted) {
+                  setState(() => isSyncing = false);
+                }
               }
             }
 
@@ -397,29 +411,40 @@ jobs:
                               const SizedBox(height: 16),
                               ElevatedButton(
                                 onPressed: isSyncing ? null : _startBackup,
-                                child: Text(isSyncing ? 'Syncing...' : 'Backup Contacts'),
+                                child: Text(
+                                  isSyncing ? 'Syncing...' : 'Backup Contacts',
+                                ),
                               ),
                             ],
                           ),
                         ),
                       )
-                    : StreamBuilder(
+                    : StreamBuilder<QuerySnapshot>>(
                         stream: _backupService.watchCloudContacts(),
                         builder: (context, snapshot) {
                           if (snapshot.connectionState == ConnectionState.waiting) {
-                            return const Center(child: CircularProgressIndicator());
+                            return const Center(
+                              child: CircularProgressIndicator(),
+                            );
+                          }
+                          if (snapshot.hasError) {
+                            return Center(
+                              child: Text('Error: ${snapshot.error}'),
+                            );
                           }
                           final docs = snapshot.data?.docs ?? [];
                           if (docs.isEmpty) {
-                            return const Center(child: Text('No cloud contacts found'));
+                            return const Center(
+                              child: Text('No cloud contacts found'),
+                            );
                           }
                           return ListView.builder(
                             itemCount: docs.length,
                             itemBuilder: (context, index) {
                               final data = docs[index].data();
                               return ListTile(
-                                title: Text(data['name'] ?? 'No Name'),
-                                subtitle: Text(data['phone'] ?? ''),
+                                title: Text(data['name'] as String? ?? 'No Name'),
+                                subtitle: Text(data['phone'] as String? ?? ''),
                               );
                             },
                           );
@@ -430,10 +455,10 @@ jobs:
           }
           EOF
 
-          if [ -f "_gs.json" ]; then
-            cp _gs.json android/app/google-services.json
+          if [ -f /tmp/google-services.json ]; then
+            cp /tmp/google-services.json android/app/google-services.json
           else
-            cat << 'EOF' > android/app/google-services.json
+            cat > android/app/google-services.json <<'EOF'
           {
             "project_info": {
               "project_number": "239750720181",
@@ -485,66 +510,115 @@ jobs:
           EOF
           fi
 
-          python3 - << 'PYEOF'
-          import os, re
+          python3 - <<'PYEOF'
+          import os
+          import re
 
-          for sg in ["android/settings.gradle", "android/settings.gradle.kts"]:
-              if os.path.exists(sg):
-                  txt = open(sg).read()
-                  if "com.google.gms.google-services" not in txt:
-                      if sg.endswith(".kts"):
-                          txt = txt.replace("plugins {", 'plugins {\n    id("com.google.gms.google-services") version "4.4.2" apply false')
+          settings_files = [
+              'android/settings.gradle',
+              'android/settings.gradle.kts',
+          ]
+          for path in settings_files:
+              if os.path.exists(path):
+                  text = open(path, encoding='utf-8').read()
+                  if 'com.google.gms.google-services' not in text:
+                      if path.endswith('.kts'):
+                          line = '    id("com.google.gms.google-services") version "4.4.2" apply false\n'
                       else:
-                          txt = txt.replace("plugins {", 'plugins {\n    id "com.google.gms.google-services" version "4.4.2" apply false')
-                      open(sg, "w").write(txt)
+                          line = '    id "com.google.gms.google-services" version "4.4.2" apply false\n'
+                      text = text.replace('plugins {', 'plugins {\n' + line, 1)
+                  open(path, 'w', encoding='utf-8').write(text)
 
-          for bg in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if os.path.exists(bg):
-                  txt = open(bg).read()
-                  if "com.google.gms.google-services" not in txt:
-                      if bg.endswith(".kts"):
-                          txt = txt.replace("plugins {", 'plugins {\n    id("com.google.gms.google-services")')
+          app_files = [
+              'android/app/build.gradle',
+              'android/app/build.gradle.kts',
+          ]
+          for path in app_files:
+              if os.path.exists(path):
+                  text = open(path, encoding='utf-8').read()
+                  if 'com.google.gms.google-services' not in text:
+                      if path.endswith('.kts'):
+                          line = '    id("com.google.gms.google-services")\n'
                       else:
-                          txt = txt.replace("plugins {", 'plugins {\n    id "com.google.gms.google-services"')
-                  txt = re.sub(r"minSdk\s*=\s*\w+", "minSdk = 23", txt)
-                  txt = re.sub(r"minSdkVersion\s+\w+", "minSdkVersion 23", txt)
-                  open(bg, "w").write(txt)
+                          line = '    id "com.google.gms.google-services"\n'
+                      text = text.replace('plugins {', 'plugins {\n' + line, 1)
 
-          manifest = "android/app/src/main/AndroidManifest.xml"
+                  text = re.sub(
+                      r'(?m)^(\s*)minSdk(?:Version)?\s*=?\s*[A-Za-z0-9_.]+',
+                      r'\g<1>minSdk = 23',
+                      text,
+                  )
+                  open(path, 'w', encoding='utf-8').write(text)
+
+          manifest = 'android/app/src/main/AndroidManifest.xml'
           if os.path.exists(manifest):
-              m = open(manifest).read()
-              if "READ_CONTACTS" not in m:
-                  m = m.replace("<application", '<uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <application')
-                  open(manifest, "w").write(m)
+              text = open(manifest, encoding='utf-8').read()
+              permission = 'android.permission.READ_CONTACTS'
+              if permission not in text:
+              text = text.replace(
+                      '<application',
+                      '<uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <application',
+                      1,
+                  )
+              open(manifest, 'w', encoding='utf-8').write(text)
           PYEOF
 
       - name: Install Flutter packages
         run: flutter pub get
 
       - name: Build Super Central APK
+        shell: bash
         run: |
-          sed -i 's/const bool kIsCentralApp = false;/const bool kIsCentralApp = true;/' lib/main.dart
-          python3 - << 'PYEOF'
-          import os, re
-          for bg in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if os.path.exists(bg):
-                  txt = open(bg).read()
-                  txt = re.sub(r'applicationId\s*=?\s*["\x27][^"\x27]+["\x27]', 'applicationId = "com.superremote.central"', txt)
-                  open(bg, "w").write(txt)
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import os
+          import re
+
+          path = 'android/app/build.gradle'
+          if not os.path.exists(path):
+              path = 'android/app/build.gradle.kts'
+          text = open(path, encoding='utf-8').read()
+          text, count = re.subn(
+              r'(?m)^(\s*applicationId\s*=?\s*)["\'][^"\']+["\']',
+              r'\g<1>"com.superremote.central"',
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit('Could not set Super Central applicationId')
+          open(path, 'w', encoding='utf-8').write(text)
           PYEOF
-          flutter build apk --release
+
+          flutter build apk --release --dart-define=IS_CENTRAL_APP=true
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk dist/super-central.apk
 
       - name: Build Super Control APK
+        shell: bash
         run: |
-          sed -i 's/const bool kIsCentralApp = true;/const bool kIsCentralApp = false;/' lib/main.dart
-          python3 - << 'PYEOF'
-          import os, re
-          for bg in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if os.path.exists(bg):
-                  txt = open(bg).read()
-                            flutter build apk --release
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import os
+          import re
+
+          path = 'android/app/build.gradle'
+          if not os.path.exists(path):
+              path = 'android/app/build.gradle.kts'
+          text = open(path, encoding='utf-8').read()
+          text, count = re.subn(
+              r'(?m)^(\s*applicationId\s*=?\s*)["\'][^"\']+["\']',
+              r'\g<1>"com.superremote.control"',
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit('Could not set Super Control applicationId')
+          open(path, 'w', encoding='utf-8').write(text)
+          PYEOF
+
+          flutter clean
+          flutter pub get
+          flutter build apk --release --dart-define=IS_CENTRAL_APP=false
           cp build/app/outputs/flutter-apk/app-release.apk dist/super-control.apk
 
       - name: Upload Both APKs
@@ -552,5 +626,5 @@ jobs:
         with:
           name: super-remote-apks
           path: dist/*.apk
-          
-   
+          if-no-files-found: error
+  
