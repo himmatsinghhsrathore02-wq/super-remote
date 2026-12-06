@@ -1,14 +1,20 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'screens/login_screen.dart';
 import 'services/auth_service.dart';
 import 'services/backup_service.dart';
 
-const bool kIsCentralApp = true;
+const bool kIsCentralApp = bool.fromEnvironment(
+  'IS_CENTRAL_APP',
+  defaultValue: true,
+);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp();
+  try {
+    await Firebase.initializeApp().timeout(const Duration(seconds: 8));
+  } catch (_) {}
   runApp(const SuperRemoteApp());
 }
 
@@ -78,17 +84,23 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final int count = await _backupService.backupContactsToCloud();
-      setState(() {
-        statusText = 'Backed up $count contacts';
-      });
+      if (mounted) {
+        setState(() {
+          statusText = 'Backed up $count contacts';
+        });
+      }
     } catch (e) {
-      setState(() {
-        statusText = 'Error: $e';
-      });
+      if (mounted) {
+        setState(() {
+          statusText = 'Error: $e';
+        });
+      }
     } finally {
-      setState(() {
-        isSyncing = false;
-      });
+      if (mounted) {
+        setState(() {
+          isSyncing = false;
+        });
+      }
     }
   }
 
@@ -121,11 +133,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             )
-          : StreamBuilder(
+          : StreamBuilder<QuerySnapshot>>(
               stream: _backupService.watchCloudContacts(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return Center(child: Text('Error: ${snapshot.error}'));
                 }
                 final docs = snapshot.data?.docs ?? [];
                 if (docs.isEmpty) {
@@ -136,8 +151,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   itemBuilder: (context, index) {
                     final data = docs[index].data();
                     return ListTile(
-                      title: Text(data['name'] ?? 'No Name'),
-                      subtitle: Text(data['phone'] ?? ''),
+                      title: Text(data['name'] as String? ?? 'No Name'),
+                      subtitle: Text(data['phone'] as String? ?? ''),
                     );
                   },
                 );
